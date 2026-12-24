@@ -1,0 +1,27 @@
+name: Deploy DarkSoul AI to VPS
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+concurrency:
+  group: darksoul-vps-deploy
+  cancel-in-progress: true
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Deploy over SSH
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.VPS_HOST }}
+          username: ${{ secrets.VPS_USER }}
+          key: ${{ secrets.VPS_SSH_KEY }}
+          script: |
+            set -e
+            APP_DIR="${{ secrets.VPS_APP_DIR }}"
+            cd "$APP_DIR"
+            git fetch origin
+            git reset --hard origin/main
+            .venv/bin/pip install -r requirements.txt
+            sudo systemctl restart darksoul-telegram-ai
+            sudo systemctl is-active --quiet darksoul-telegram-ai
