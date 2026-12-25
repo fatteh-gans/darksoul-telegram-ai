@@ -5,7 +5,7 @@ from cryptography.fernet import Fernet, InvalidToken
 
 log = logging.getLogger("darksoul.vps")
 PENDING_VPS = {}
-ALLOWED = {"pwd","ls","find","grep","cat","head","tail","wc","python3","pip3","node","npm","npx","git","pytest","uv","pm2","which","uname","df","free","uptime"}
+ALLOWED = {"pwd","ls","find","grep","cat","head","tail","wc","python3","pip3","node","npm","npx","git","pytest","uv","pm2","which","uname","df","free","uptime","curl"}
 BLOCKED = (";","&&","||","|",">","<","$(","\n","\r")
 MAX_REPAIRS = 3
 
@@ -57,6 +57,9 @@ async def connect_command(update,context,db_path):
 async def consume_password(update,db_path):
     user,msg=update.effective_user,update.effective_message
     if not user or user.id not in PENDING_VPS or not msg or not msg.text or update.effective_chat.type!="private": return False
+    if msg.text.startswith("/"):
+        PENDING_VPS.pop(user.id, None)
+        return False
     host,port,username=PENDING_VPS.pop(user.id)
     password=msg.text.strip()
     try: await msg.delete()
@@ -75,6 +78,7 @@ async def consume_password(update,db_path):
     return True
 
 async def status_command(update,context,db_path):
+    if update.effective_chat.type!="private": return await update.effective_message.reply_text("Periksa VPS lewat chat pribadi.")
     creds=_load(db_path,update.effective_user.id)
     if not creds: return await update.effective_message.reply_text("Belum ada VPS. Gunakan /vps_connect IP PORT USERNAME.")
     try:
@@ -96,6 +100,13 @@ def _argv(args):
     if args[0] in ("python3","node") and len(args)>1 and args[1] in ("-c","-e","--eval"): raise ValueError("Inline code ditolak.")
     if args[0]=="git" and (len(args)<2 or args[1] not in ("status","log","clone","pull")): raise ValueError("Subperintah git ditolak.")
     if args[0]=="npm" and (len(args)<2 or args[1] not in ("init","install","run","create")): raise ValueError("Subperintah npm ditolak.")
+    if args[0]=="curl":
+        from urllib.parse import urlparse
+        urls=[x for x in args if x.startswith(("http://","https://"))]
+        if not urls or any(urlparse(x).hostname not in ("localhost","127.0.0.1","::1") for x in urls):
+            raise ValueError("curl hanya boleh menguji localhost pada VPS.")
+        if any(x in ("-o","-O","--output","--config","--upload-file","-T","--data","--data-binary") for x in args):
+            raise ValueError("Opsi curl untuk menulis/mengirim file tidak diizinkan.")
     return args
 
 async def _action(conn,sftp,home,step):
@@ -134,7 +145,7 @@ Permintaan: {request}
 Home: {home}
 Error: {error or "tidak ada"}
 Schema: {{"is_task":true,"summary":"ringkasan","steps":[{{"title":"judul","action":"inspect|mkdir|write_file|read_file|run","path":"relative/path","content":"isi file","cwd":"relative/path atau .","argv":["program","arg"],"timeout":60}}]}}
-Maksimal 10 langkah. Program yang diizinkan: pwd,ls,find,grep,cat,head,tail,wc,python3,pip3,node,npm,npx,git,pytest,uv,pm2,which,uname,df,free,uptime.
+Maksimal 10 langkah. Program yang diizinkan: pwd,ls,find,grep,cat,head,tail,wc,python3,pip3,node,npm,npx,git,pytest,uv,pm2,which,uname,df,free,uptime,curl (hanya localhost).
 Jangan pakai sudo, rm, chmod, chown, systemctl, pipe, redirect, shell chaining, inline code, atau perintah destruktif. Path relatif dalam home. Jangan baca .env, SSH key, token, atau file rahasia. Jika bukan tugas VPS, is_task false. Setelah perubahan lakukan build/test. Jangan jalankan server foreground."""
     data=_parse(await ai_call(prompt))
     if not isinstance(data,dict) or not isinstance(data.get("steps",[]),list): raise ValueError("Format rencana tidak valid.")
@@ -160,17 +171,22 @@ async def run_vps_task(bot,chat_id,user_id,request,db_path,ai_call):
                 title=str(step.get("title",f"Langkah {i}"))[:90]
                 lines.append(f"[⚙️] STEP {i}/{len(steps)} - {title}")
                 await show("\n".join(lines+["","Sedang menjalankan..."]))
-                output,code=await _action(conn,sftp,home,step)
+                try:
+                    output,code=await _action(conn,sftp,home,step)
+                except Exception as step_error:
+                    output=str(step_error); code=1
                 if code!=0:
                     fixed=False
                     for attempt in range(1,MAX_REPAIRS+1):
                         await show("\n".join(lines+["",f"⚠️ Error. Auto-debug {attempt}/{MAX_REPAIRS}..."]))
                         repair=await _plan(ai_call,request,home,f"Langkah gagal: {json.dumps(step,ensure_ascii=False)}\nExit code: {code}\nOutput:\n{output[-2200:]}")
                         for fix in repair.get("steps",[])[:4]:
-                            fix_out,fix_code=await _action(conn,sftp,home,fix)
-                            if fix_code!=0: break
+                            try: fix_out,fix_code=await _action(conn,sftp,home,fix)
+                            except Exception as fix_error: fix_out,fix_code=str(fix_error),1
+                            if fix_code!=0: output,code=fix_out,fix_code; break
                         else:
-                            retry_out,retry_code=await _action(conn,sftp,home,step)
+                            try: retry_out,retry_code=await _action(conn,sftp,home,step)
+                            except Exception as retry_error: retry_out,retry_code=str(retry_error),1
                             if retry_code==0: output,code,fixed=retry_out,retry_code,True; break
                             output,code=retry_out,retry_code
                     if not fixed:
