@@ -94,7 +94,9 @@ async def help_cmd(u, c):
         "/persona - Lihat persona AI\n/model - Lihat model aktif\n"
         "/setname Nama - Ubah nama (owner)\n/setstyle teks - Ubah gaya (owner)\n"
         "/setprompt teks - Ubah instruksi (owner)\n/setrules teks - Aturan tambahan (owner)\n"
-        "/resetpersona - Reset persona (owner)\n/clearmemory - Hapus memori (owner)\n\n"
+        "/resetpersona - Reset persona (owner)\n/clearmemory - Hapus memori (owner)\n"
+        "/vps - Bantuan VPS Agent\n/vps_connect IP PORT USERNAME - Hubungkan VPS\n"
+        "/vps_status - Cek VPS\n/vps_disconnect - Putuskan VPS\n\n"
         f"Ukuran maksimal file: {MAX_FILE_MB} MB. Format dokumen: PDF/TXT."
     )
 
