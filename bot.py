@@ -2,6 +2,7 @@ import base64
 import json
 import logging
 import os
+import re
 import sqlite3
 from pathlib import Path
 
@@ -295,10 +296,10 @@ async def vps_disconnect_cmd(u, c):
 
 async def vps_help_cmd(u, c):
     await u.effective_message.reply_text(
-        "DARKSOUL VPS AGENT\\n"
-        "/vps_connect IP PORT USERNAME - Hubungkan VPS\\n"
-        "/vps_status - Periksa server\\n"
-        "/vps_disconnect - Hapus koneksi tersimpan\\n\\n"
+        "DARKSOUL VPS AGENT\n"
+        "/vps_connect IP PORT USERNAME - Hubungkan VPS\n"
+        "/vps_status - Periksa server\n"
+        "/vps_disconnect - Hapus koneksi tersimpan\n\n"
         "Setelah tersambung, kirim tugas seperti: Buatkan website sederhana di VPS saya."
     )
 
@@ -316,7 +317,7 @@ async def handle_message(u, c):
         if attachment and not prompt:
             prompt = "Analisis file ini. Jelaskan isi dan poin pentingnya."
         if (prompt and not attachment and has_vps(DB_PATH, u.effective_user.id)
-                and re.search(r"\\b(buat|bikin|install|deploy|perbaiki|debug|cek vps|server|website|web app|bot telegram|database|nginx|jalankan|update aplikasi)\\b", prompt, re.I)):
+                and re.search(r"\b(buat|bikin|install|deploy|perbaiki|debug|cek vps|server|website|web app|bot telegram|database|nginx|jalankan|update aplikasi)\b", prompt, re.I)):
             await run_vps_task(c.bot, u.effective_chat.id, u.effective_user.id, prompt,
                                DB_PATH, lambda task_prompt: ask_ai(u.effective_chat.id, task_prompt))
             return
