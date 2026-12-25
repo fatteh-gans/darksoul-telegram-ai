@@ -1,5 +1,10 @@
-import json, logging, os, sqlite3
+import base64
+import json
+import logging
+import os
+import sqlite3
 from pathlib import Path
+
 import httpx
 from dotenv import load_dotenv
 from telegram import Update
@@ -9,17 +14,25 @@ from telegram.ext import Application, CommandHandler, ContextTypes, MessageHandl
 load_dotenv()
 logging.basicConfig(format="%(asctime)s %(levelname)s %(name)s: %(message)s", level=logging.INFO)
 log = logging.getLogger("darksoul")
+
 TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
 OWNER_ID = int(os.getenv("OWNER_ID", "0") or 0)
 AI_API_KEY = os.getenv("AI_API_KEY", "").strip()
-AI_BASE_URL = os.getenv("AI_BASE_URL", "https://generativelanguage.googleapis.com/v1beta/openai").rstrip("/")
-AI_MODEL = os.getenv("AI_MODEL", "gemini-2.5-flash")
+AI_MODEL = os.getenv("AI_MODEL", "gemini-3.5-flash-lite").strip()
 MEMORY_TURNS = max(1, min(int(os.getenv("MEMORY_TURNS", "12")), 30))
 MAX_MESSAGE_CHARS = int(os.getenv("MAX_MESSAGE_CHARS", "12000"))
+MAX_FILE_MB = max(1, min(int(os.getenv("MAX_FILE_MB", "15")), 20))
 DB_PATH = Path(os.getenv("DB_PATH", "data/darksoul.sqlite3"))
 PERSONA_PATH = Path(os.getenv("PERSONA_PATH", "config/persona.json"))
 DB_PATH.parent.mkdir(parents=True, exist_ok=True)
 PERSONA_PATH.parent.mkdir(parents=True, exist_ok=True)
+
+DEFAULT_PERSONA = {
+    "name": "DarkSoul AI",
+    "system_prompt": "Kamu adalah DarkSoul AI, asisten AI serbaguna. Jawab akurat, jujur, jelas, dan jangan mengarang fakta. Jika tidak tahu, katakan tidak tahu.",
+    "style": "Santai, jelas, langsung ke inti, gunakan bahasa yang dipakai pengguna. Gunakan Markdown jika membantu.",
+    "extra_rules": ""
+}
 
 def db():
     c = sqlite3.connect(DB_PATH)
@@ -28,15 +41,20 @@ def db():
 
 def init_db():
     with db() as c:
-        c.execute("CREATE TABLE IF NOT EXISTS messages(id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id INTEGER NOT NULL, role TEXT NOT NULL CHECK(role IN ('user','assistant')), content TEXT NOT NULL, created_at DATETIME DEFAULT CURRENT_TIMESTAMP)")
+        c.execute("""CREATE TABLE IF NOT EXISTS messages(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            chat_id INTEGER NOT NULL,
+            role TEXT NOT NULL CHECK(role IN ('user','assistant')),
+            content TEXT NOT NULL,
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+        )""")
         c.execute("CREATE INDEX IF NOT EXISTS idx_messages_chat_id ON messages(chat_id,id)")
 
 def load_persona():
-    defaults = {"name":"DarkSoul AI","system_prompt":"Kamu adalah DarkSoul AI, asisten yang membantu, jujur, aman, dan tidak mengarang fakta.","style":"Santai, jelas, langsung ke inti, gunakan bahasa yang dipakai pengguna.","extra_rules":""}
     try:
-        return {**defaults, **json.loads(PERSONA_PATH.read_text(encoding="utf-8"))}
-    except (OSError, json.JSONDecodeError):
-        return defaults
+        return {**DEFAULT_PERSONA, **json.loads(PERSONA_PATH.read_text(encoding="utf-8"))}
+    except (OSError, json.JSONDecodeError, TypeError):
+        return DEFAULT_PERSONA.copy()
 
 def save_persona(p):
     PERSONA_PATH.write_text(json.dumps(p, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -48,24 +66,50 @@ async def denied(u):
     await u.effective_message.reply_text("Perintah ini khusus owner.")
 
 async def start(u, c):
-    await u.effective_message.reply_text(f"Halo. Aku {load_persona()['name']}. Kirim pesan untuk mulai chat. Ketik /help untuk bantuan.")
+    p = load_persona()
+    await u.effective_message.reply_text(
+        f"Halo, aku {p['name']}! Kirim pertanyaan, kode, foto, atau PDF. "
+        "Aku bisa membantu menjelaskan, menulis, menerjemahkan, menganalisis, dan mencari info web. Ketik /help."
+    )
 
 async def help_cmd(u, c):
     await u.effective_message.reply_text(
-        "/start - Mulai\n/help - Bantuan\n/status - Status\n/persona - Lihat persona\n"
-        "/reset - Hapus memori chat ini\n/memory - Jumlah memori\n"
+        "FITUR DARKSOUL AI\n"
+        "• Tanya jawab dan diskusi berbagai topik\n"
+        "• Cari informasi web terbaru dengan Google Search\n"
+        "• Analisis foto/gambar\n"
+        "• Baca dan rangkum PDF atau file teks\n"
+        "• Bantu coding, debugging, matematika, dan logika\n"
+        "• Menulis, merangkum, menerjemahkan, dan analisis data\n"
+        "• Memori percakapan tersimpan di SQLite\n\n"
+        "PERINTAH\n"
+        "/start - Mulai\n/help - Bantuan\n/status - Status bot\n"
+        "/reset - Hapus memori chat ini\n/memory - Jumlah pesan tersimpan\n"
+        "/persona - Lihat persona AI\n/model - Lihat model aktif\n"
         "/setname Nama - Ubah nama (owner)\n/setstyle teks - Ubah gaya (owner)\n"
         "/setprompt teks - Ubah instruksi (owner)\n/setrules teks - Aturan tambahan (owner)\n"
-        "/resetpersona - Reset persona (owner)\n/clearmemory - Hapus memori chat ini (owner)"
+        "/resetpersona - Reset persona (owner)\n/clearmemory - Hapus memori (owner)\n\n"
+        f"Ukuran maksimal file: {MAX_FILE_MB} MB. Format dokumen: PDF/TXT."
     )
 
 async def status(u, c):
     p = load_persona()
-    await u.effective_message.reply_text(f"Nama: {p['name']}\nAI API: {'terkonfigurasi' if AI_API_KEY else 'belum dikonfigurasi'}\nProvider: OpenAI-compatible (Gemini didukung)\nModel: {AI_MODEL}\nDatabase: SQLite aktif\nAkses owner: {'aktif' if owner(u) else 'pengguna'}")
+    await u.effective_message.reply_text(
+        f"Nama: {p['name']}\nAI API: {'terkonfigurasi' if AI_API_KEY else 'belum dikonfigurasi'}"
+        f"\nProvider: Google Gemini API\nModel: {AI_MODEL}\nGoogle Search: aktif"
+        "\nAnalisis gambar/PDF: aktif\nDatabase: SQLite aktif"
+        f"\nAkses: {'owner' if owner(u) else 'pengguna'}"
+    )
+
+async def model_cmd(u, c):
+    await u.effective_message.reply_text(f"Model aktif: {AI_MODEL}")
 
 async def persona_cmd(u, c):
     p = load_persona()
-    await u.effective_message.reply_text(f"Nama: {p['name']}\nInstruksi: {p['system_prompt']}\nGaya: {p['style']}\nAturan tambahan: {p['extra_rules'] or '-'}")
+    await u.effective_message.reply_text(
+        f"Nama: {p['name']}\nInstruksi: {p['system_prompt']}\n"
+        f"Gaya: {p['style']}\nAturan tambahan: {p['extra_rules'] or '-'}"
+    )
 
 async def setfield(u, c, key, label, cmd):
     if not owner(u):
@@ -96,7 +140,7 @@ async def setrules(u, c): await setfield(u, c, "extra_rules", "Aturan tambahan",
 async def resetpersona(u, c):
     if not owner(u):
         return await denied(u)
-    save_persona({"name":"DarkSoul AI","system_prompt":"Kamu adalah DarkSoul AI, asisten yang membantu, jujur, aman, dan tidak mengarang fakta.","style":"Santai, jelas, langsung ke inti, gunakan bahasa yang dipakai pengguna.","extra_rules":""})
+    save_persona(DEFAULT_PERSONA.copy())
     await u.effective_message.reply_text("Persona dikembalikan ke pengaturan awal.")
 
 async def memory_cmd(u, c):
@@ -116,56 +160,138 @@ async def clearmemory(u, c):
 
 def history(cid):
     with db() as d:
-        rows = d.execute("SELECT role,content FROM messages WHERE chat_id=? ORDER BY id DESC LIMIT ?", (cid, MEMORY_TURNS * 2)).fetchall()
-    return [{"role": r["role"], "content": r["content"]} for r in reversed(rows)]
+        rows = d.execute(
+            "SELECT role,content FROM messages WHERE chat_id=? ORDER BY id DESC LIMIT ?",
+            (cid, MEMORY_TURNS * 2)
+        ).fetchall()
+    result = []
+    for row in reversed(rows):
+        result.append({
+            "role": "model" if row["role"] == "assistant" else "user",
+            "parts": [{"text": row["content"]}]
+        })
+    return result
 
 def store(cid, role, content):
     with db() as d:
-        d.execute("INSERT INTO messages(chat_id,role,content) VALUES(?,?,?)", (cid, role, content[:MAX_MESSAGE_CHARS]))
+        d.execute(
+            "INSERT INTO messages(chat_id,role,content) VALUES(?,?,?)",
+            (cid, role, content[:MAX_MESSAGE_CHARS])
+        )
 
-async def ask_ai(cid, text):
+async def ask_ai(cid, prompt, attachment=None):
     if not AI_API_KEY:
-        return "AI belum dikonfigurasi. Owner perlu mengisi AI_API_KEY, AI_BASE_URL, dan AI_MODEL di Environment Pterodactyl."
+        return "AI belum dikonfigurasi. Isi AI_API_KEY di Environment Pterodactyl."
     p = load_persona()
-    system = "\n\n".join(filter(None, [p["system_prompt"], f"Nama: {p['name']}", f"Gaya bahasa: {p['style']}", f"Aturan tambahan: {p['extra_rules']}"]))
-    msgs = [{"role":"system","content":system}, *history(cid), {"role":"user","content":text[:MAX_MESSAGE_CHARS]}]
-    async with httpx.AsyncClient(timeout=75) as client:
-        r = await client.post(f"{AI_BASE_URL}/chat/completions", headers={"Authorization":f"Bearer {AI_API_KEY}"}, json={"model":AI_MODEL,"messages":msgs,"temperature":0.7})
-        r.raise_for_status()
-        data = r.json()
-    return data["choices"][0]["message"]["content"].strip()
+    system = "\n\n".join(filter(None, [
+        p["system_prompt"], f"Nama: {p['name']}",
+        f"Gaya bahasa: {p['style']}", f"Aturan tambahan: {p['extra_rules']}"
+    ]))
+    parts = [{"text": prompt[:MAX_MESSAGE_CHARS] or "Tolong analisis file yang saya kirim."}]
+    if attachment:
+        mime, raw = attachment
+        parts.append({"inline_data": {"mime_type": mime, "data": base64.b64encode(raw).decode("ascii")}})
+    contents = history(cid)
+    contents.append({"role": "user", "parts": parts})
+    payload = {
+        "system_instruction": {"parts": [{"text": system}]},
+        "contents": contents,
+        "tools": [{"google_search": {}}, {"code_execution": {}}],
+        "generation_config": {"max_output_tokens": 8192}
+    }
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{AI_MODEL}:generateContent"
+    async with httpx.AsyncClient(timeout=120) as client:
+        response = await client.post(
+            url, headers={"x-goog-api-key": AI_API_KEY, "Content-Type": "application/json"},
+            json=payload
+        )
+        if response.is_error:
+            log.error("Gemini HTTP %s: %s", response.status_code, response.text[:1500])
+        response.raise_for_status()
+        data = response.json()
+    texts = []
+    for candidate in data.get("candidates", []):
+        for part in candidate.get("content", {}).get("parts", []):
+            if part.get("text"):
+                texts.append(part["text"])
+    answer = "\n".join(texts).strip()
+    if not answer:
+        raise RuntimeError("Gemini tidak mengembalikan teks jawaban.")
+    return answer
 
-async def chat(u, c):
+async def get_attachment(message, context):
+    if message.photo:
+        file_obj = await context.bot.get_file(message.photo[-1].file_id)
+        raw = bytes(await file_obj.download_as_bytearray())
+        if len(raw) > MAX_FILE_MB * 1024 * 1024:
+            raise ValueError(f"Ukuran gambar melewati batas {MAX_FILE_MB} MB.")
+        return ("image/jpeg", raw), "[Pengguna mengirim sebuah gambar]"
+    doc = message.document
+    if doc:
+        mime = (doc.mime_type or "").lower()
+        name = (doc.file_name or "").lower()
+        if mime == "application/pdf" or name.endswith(".pdf"):
+            mime = "application/pdf"
+        elif mime.startswith("text/") or name.endswith(".txt"):
+            mime = "text/plain"
+        else:
+            raise ValueError("File belum didukung. Kirim gambar, PDF, atau TXT.")
+        if doc.file_size and doc.file_size > MAX_FILE_MB * 1024 * 1024:
+            raise ValueError(f"Ukuran file melewati batas {MAX_FILE_MB} MB.")
+        file_obj = await context.bot.get_file(doc.file_id)
+        raw = bytes(await file_obj.download_as_bytearray())
+        if len(raw) > MAX_FILE_MB * 1024 * 1024:
+            raise ValueError(f"Ukuran file melewati batas {MAX_FILE_MB} MB.")
+        return (mime, raw), f"[Pengguna mengirim file {doc.file_name or mime}]"
+    return None, ""
+
+async def handle_message(u, c):
     m = u.effective_message
-    if not m or not m.text:
+    if not m:
         return
-    text = m.text.strip()
-    if not text:
-        return
-    await c.bot.send_chat_action(chat_id=u.effective_chat.id, action=ChatAction.TYPING)
+    prompt = (m.text or m.caption or "").strip()
     try:
-        answer = await ask_ai(u.effective_chat.id, text)
-        store(u.effective_chat.id, "user", text)
+        attachment, description = await get_attachment(m, c)
+        if not prompt and not attachment:
+            return
+        if attachment and not prompt:
+            prompt = "Analisis file ini. Jelaskan isi dan poin pentingnya."
+        await c.bot.send_chat_action(chat_id=u.effective_chat.id, action=ChatAction.TYPING)
+        answer = await ask_ai(u.effective_chat.id, prompt, attachment)
+        saved_user = prompt + (" " + description if description else "")
+        store(u.effective_chat.id, "user", saved_user)
         store(u.effective_chat.id, "assistant", answer)
         for i in range(0, len(answer), 4000):
-            await m.reply_text(answer[i:i+4000])
+            await m.reply_text(answer[i:i + 4000])
+    except ValueError as e:
+        await m.reply_text(str(e))
     except httpx.HTTPStatusError as e:
-        log.warning("AI HTTP status %s: %s", e.response.status_code, e.response.text[:1000])
-        await m.reply_text(f"Provider AI menolak permintaan (HTTP {e.response.status_code}). Periksa API key, model, dan base URL.")
+        detail = e.response.text[:700].replace("\n", " ")
+        await m.reply_text(f"Gemini menolak permintaan (HTTP {e.response.status_code}). Detail: {detail}")
     except Exception:
-        log.exception("Chat handler failed")
+        log.exception("Message handler failed")
         await m.reply_text("Gagal memproses pesan. Periksa log server Pterodactyl.")
 
 def main():
     if not TOKEN:
         raise SystemExit("TELEGRAM_BOT_TOKEN belum diatur di Environment Pterodactyl.")
+    if not AI_API_KEY:
+        raise SystemExit("AI_API_KEY belum diatur di Environment Pterodactyl.")
     init_db()
     app = Application.builder().token(TOKEN).build()
-    handlers = {"start":start,"help":help_cmd,"status":status,"persona":persona_cmd,"setname":setname,"setstyle":setstyle,"setprompt":setprompt,"setrules":setrules,"resetpersona":resetpersona,"memory":memory_cmd,"reset":clear_chat_memory,"clearmemory":clearmemory}
+    handlers = {
+        "start": start, "help": help_cmd, "status": status, "model": model_cmd,
+        "persona": persona_cmd, "setname": setname, "setstyle": setstyle,
+        "setprompt": setprompt, "setrules": setrules, "resetpersona": resetpersona,
+        "memory": memory_cmd, "reset": clear_chat_memory, "clearmemory": clearmemory
+    }
     for name, fn in handlers.items():
         app.add_handler(CommandHandler(name, fn))
-    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, chat))
-    log.info("DarkSoul Telegram AI starting; model=%s", AI_MODEL)
+    app.add_handler(MessageHandler(
+        (filters.TEXT | filters.PHOTO | filters.Document.ALL) & ~filters.COMMAND,
+        handle_message
+    ))
+    log.info("DarkSoul AI online; model=%s", AI_MODEL)
     app.run_polling(allowed_updates=Update.ALL_TYPES)
 
 if __name__ == "__main__":
