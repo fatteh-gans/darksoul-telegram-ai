@@ -2,6 +2,7 @@ import base64
 import json
 import logging
 import os
+import re
 import sqlite3
 from pathlib import Path
 
@@ -10,6 +11,9 @@ from dotenv import load_dotenv
 from telegram import Update
 from telegram.constants import ChatAction
 from telegram.ext import Application, CommandHandler, ContextTypes, MessageHandler, filters
+
+from vps_agent import (connect_command, consume_password, disconnect_vps, has_vps,
+                       init_vps_db, run_vps_task, status_command)
 
 load_dotenv()
 logging.basicConfig(format="%(asctime)s %(levelname)s %(name)s: %(message)s", level=logging.INFO)
@@ -90,7 +94,9 @@ async def help_cmd(u, c):
         "/persona - Lihat persona AI\n/model - Lihat model aktif\n"
         "/setname Nama - Ubah nama (owner)\n/setstyle teks - Ubah gaya (owner)\n"
         "/setprompt teks - Ubah instruksi (owner)\n/setrules teks - Aturan tambahan (owner)\n"
-        "/resetpersona - Reset persona (owner)\n/clearmemory - Hapus memori (owner)\n\n"
+        "/resetpersona - Reset persona (owner)\n/clearmemory - Hapus memori (owner)\n"
+        "/vps - Bantuan VPS Agent\n/vps_connect IP PORT USERNAME - Hubungkan VPS\n"
+        "/vps_status - Cek VPS\n/vps_disconnect - Putuskan VPS\n\n"
         f"Ukuran maksimal file: {MAX_FILE_MB} MB. Format dokumen: PDF/TXT."
     )
 
@@ -228,7 +234,7 @@ async def ask_ai(cid, prompt, attachment=None):
                 raise
             if attachment:
                 raise RuntimeError("Gemini sedang mencapai batas kuota. Fallback OpenRouter hanya untuk chat teks; coba kirim ulang file saat Gemini tersedia.") from e
-            log.warning("Gemini gagal HTTP %s; mencoba fallback Groq.", e.response.status_code)
+            log.warning("Gemini gagal HTTP %s; mencoba fallback OpenRouter.", e.response.status_code)
         except httpx.RequestError:
             if not OPENROUTER_API_KEY or attachment:
                 raise
@@ -243,11 +249,11 @@ async def ask_ai(cid, prompt, attachment=None):
         messages.append({"role": "user", "content": prompt[:MAX_MESSAGE_CHARS]})
         fallback = await client.post(
             "https://openrouter.ai/api/v1/chat/completions",
-            headers={"Authorization": f"Bearer {GROQ_API_KEY}", "Content-Type": "application/json"},
+            headers={"Authorization": f"Bearer {OPENROUTER_API_KEY}", "Content-Type": "application/json"},
             json={"model": OPENROUTER_MODEL, "messages": messages, "max_tokens": 4096}
         )
         if fallback.is_error:
-            log.error("Groq fallback HTTP %s: %s", fallback.status_code, fallback.text[:1000])
+            log.error("OpenRouter fallback HTTP %s: %s", fallback.status_code, fallback.text[:1000])
         fallback.raise_for_status()
         answer = fallback.json().get("choices", [{}])[0].get("message", {}).get("content", "").strip()
         if not answer:
@@ -280,7 +286,28 @@ async def get_attachment(message, context):
         return (mime, raw), f"[Pengguna mengirim file {doc.file_name or mime}]"
     return None, ""
 
+async def vps_connect_cmd(u, c):
+    await connect_command(u, c, DB_PATH)
+
+async def vps_status_cmd(u, c):
+    await status_command(u, c, DB_PATH)
+
+async def vps_disconnect_cmd(u, c):
+    disconnect_vps(DB_PATH, u.effective_user.id)
+    await u.effective_message.reply_text("Kredensial VPS dari database bot sudah dihapus.")
+
+async def vps_help_cmd(u, c):
+    await u.effective_message.reply_text(
+        "DARKSOUL VPS AGENT\n"
+        "/vps_connect IP PORT USERNAME - Hubungkan VPS\n"
+        "/vps_status - Periksa server\n"
+        "/vps_disconnect - Hapus koneksi tersimpan\n\n"
+        "Setelah tersambung, kirim tugas seperti: Buatkan website sederhana di VPS saya."
+    )
+
 async def handle_message(u, c):
+    if await consume_password(u, DB_PATH):
+        return
     m = u.effective_message
     if not m:
         return
@@ -291,6 +318,11 @@ async def handle_message(u, c):
             return
         if attachment and not prompt:
             prompt = "Analisis file ini. Jelaskan isi dan poin pentingnya."
+        if (prompt and not attachment and has_vps(DB_PATH, u.effective_user.id)
+                and re.search(r"\b(buatkan|buat|bikinin|bikin|pasang|install|deploy|perbaiki|debug|periksa|cek vps|server|website|web app|bot telegram|database|nginx|jalankan|update aplikasi)\b", prompt, re.I)):
+            await run_vps_task(c.bot, u.effective_chat.id, u.effective_user.id, prompt,
+                               DB_PATH, lambda task_prompt: ask_ai(u.effective_chat.id, task_prompt))
+            return
         await c.bot.send_chat_action(chat_id=u.effective_chat.id, action=ChatAction.TYPING)
         answer = await ask_ai(u.effective_chat.id, prompt, attachment)
         saved_user = prompt + (" " + description if description else "")
@@ -313,12 +345,15 @@ def main():
     if not AI_API_KEY:
         raise SystemExit("AI_API_KEY belum diatur di Environment Pterodactyl.")
     init_db()
+    init_vps_db(DB_PATH)
     app = Application.builder().token(TOKEN).build()
     handlers = {
         "start": start, "help": help_cmd, "status": status, "model": model_cmd,
         "persona": persona_cmd, "setname": setname, "setstyle": setstyle,
         "setprompt": setprompt, "setrules": setrules, "resetpersona": resetpersona,
-        "memory": memory_cmd, "reset": clear_chat_memory, "clearmemory": clearmemory
+        "memory": memory_cmd, "reset": clear_chat_memory, "clearmemory": clearmemory,
+        "vps_connect": vps_connect_cmd, "vps_status": vps_status_cmd,
+        "vps_disconnect": vps_disconnect_cmd, "vps": vps_help_cmd
     }
     for name, fn in handlers.items():
         app.add_handler(CommandHandler(name, fn))
