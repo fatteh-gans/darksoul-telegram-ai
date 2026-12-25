@@ -19,8 +19,8 @@ TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
 OWNER_ID = int(os.getenv("OWNER_ID", "0") or 0)
 AI_API_KEY = os.getenv("AI_API_KEY", "").strip()
 AI_MODEL = os.getenv("AI_MODEL", "gemini-3.5-flash-lite").strip()
-GROQ_API_KEY = os.getenv("GROQ_API_KEY", "").strip()
-GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b").strip()
+OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "").strip()
+OPENROUTER_MODEL = os.getenv("OPENROUTER_MODEL", "openrouter/free").strip()
 MEMORY_TURNS = max(1, min(int(os.getenv("MEMORY_TURNS", "12")), 30))
 MAX_MESSAGE_CHARS = int(os.getenv("MAX_MESSAGE_CHARS", "12000"))
 MAX_FILE_MB = max(1, min(int(os.getenv("MAX_FILE_MB", "15")), 20))
@@ -224,13 +224,13 @@ async def ask_ai(cid, prompt, attachment=None):
         except httpx.HTTPStatusError as e:
             if e.response.status_code not in (429, 500, 502, 503, 504):
                 raise
-            if not GROQ_API_KEY:
+            if not OPENROUTER_API_KEY:
                 raise
             if attachment:
-                raise RuntimeError("Gemini sedang mencapai batas kuota. Fallback Groq hanya untuk chat teks; coba kirim ulang file saat Gemini tersedia.") from e
+                raise RuntimeError("Gemini sedang mencapai batas kuota. Fallback OpenRouter hanya untuk chat teks; coba kirim ulang file saat Gemini tersedia.") from e
             log.warning("Gemini gagal HTTP %s; mencoba fallback Groq.", e.response.status_code)
         except httpx.RequestError:
-            if not GROQ_API_KEY or attachment:
+            if not OPENROUTER_API_KEY or attachment:
                 raise
             log.warning("Koneksi Gemini gagal; mencoba fallback Groq.")
 
@@ -242,9 +242,9 @@ async def ask_ai(cid, prompt, attachment=None):
                 messages.append({"role": role, "content": content})
         messages.append({"role": "user", "content": prompt[:MAX_MESSAGE_CHARS]})
         fallback = await client.post(
-            "https://api.groq.com/openai/v1/chat/completions",
+            "https://openrouter.ai/api/v1/chat/completions",
             headers={"Authorization": f"Bearer {GROQ_API_KEY}", "Content-Type": "application/json"},
-            json={"model": GROQ_MODEL, "messages": messages, "max_tokens": 4096}
+            json={"model": OPENROUTER_MODEL, "messages": messages, "max_tokens": 4096}
         )
         if fallback.is_error:
             log.error("Groq fallback HTTP %s: %s", fallback.status_code, fallback.text[:1000])
