@@ -319,7 +319,7 @@ async def handle_message(u, c):
         if attachment and not prompt:
             prompt = "Analisis file ini. Jelaskan isi dan poin pentingnya."
         if (prompt and not attachment and has_vps(DB_PATH, u.effective_user.id)
-                and re.search(r"\b(buat|bikin|install|deploy|perbaiki|debug|cek vps|server|website|web app|bot telegram|database|nginx|jalankan|update aplikasi)\b", prompt, re.I)):
+                and re.search(r"\b(buatkan|buat|bikinin|bikin|pasang|install|deploy|perbaiki|debug|periksa|cek vps|server|website|web app|bot telegram|database|nginx|jalankan|update aplikasi)\b", prompt, re.I)):
             await run_vps_task(c.bot, u.effective_chat.id, u.effective_user.id, prompt,
                                DB_PATH, lambda task_prompt: ask_ai(u.effective_chat.id, task_prompt))
             return
