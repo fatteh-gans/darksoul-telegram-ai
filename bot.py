@@ -19,6 +19,8 @@ TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
 OWNER_ID = int(os.getenv("OWNER_ID", "0") or 0)
 AI_API_KEY = os.getenv("AI_API_KEY", "").strip()
 AI_MODEL = os.getenv("AI_MODEL", "gemini-3.5-flash-lite").strip()
+GROQ_API_KEY = os.getenv("GROQ_API_KEY", "").strip()
+GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b").strip()
 MEMORY_TURNS = max(1, min(int(os.getenv("MEMORY_TURNS", "12")), 30))
 MAX_MESSAGE_CHARS = int(os.getenv("MAX_MESSAGE_CHARS", "12000"))
 MAX_FILE_MB = max(1, min(int(os.getenv("MAX_FILE_MB", "15")), 20))
@@ -201,23 +203,56 @@ async def ask_ai(cid, prompt, attachment=None):
     }
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{AI_MODEL}:generateContent"
     async with httpx.AsyncClient(timeout=120) as client:
-        response = await client.post(
-            url, headers={"x-goog-api-key": AI_API_KEY, "Content-Type": "application/json"},
-            json=payload
+        try:
+            response = await client.post(
+                url, headers={"x-goog-api-key": AI_API_KEY, "Content-Type": "application/json"},
+                json=payload
+            )
+            if response.is_error:
+                log.warning("Gemini HTTP %s: %s", response.status_code, response.text[:700])
+            response.raise_for_status()
+            data = response.json()
+            texts = []
+            for candidate in data.get("candidates", []):
+                for part in candidate.get("content", {}).get("parts", []):
+                    if part.get("text"):
+                        texts.append(part["text"])
+            answer = "\n".join(texts).strip()
+            if not answer:
+                raise RuntimeError("Gemini tidak mengembalikan teks jawaban.")
+            return answer
+        except httpx.HTTPStatusError as e:
+            if e.response.status_code not in (429, 500, 502, 503, 504):
+                raise
+            if not GROQ_API_KEY:
+                raise
+            if attachment:
+                raise RuntimeError("Gemini sedang mencapai batas kuota. Fallback Groq hanya untuk chat teks; coba kirim ulang file saat Gemini tersedia.") from e
+            log.warning("Gemini gagal HTTP %s; mencoba fallback Groq.", e.response.status_code)
+        except httpx.RequestError:
+            if not GROQ_API_KEY or attachment:
+                raise
+            log.warning("Koneksi Gemini gagal; mencoba fallback Groq.")
+
+        messages = [{"role": "system", "content": system}]
+        for item in history(cid):
+            role = "assistant" if item["role"] == "model" else "user"
+            content = "\n".join(part.get("text", "") for part in item.get("parts", []))
+            if content:
+                messages.append({"role": role, "content": content})
+        messages.append({"role": "user", "content": prompt[:MAX_MESSAGE_CHARS]})
+        fallback = await client.post(
+            "https://api.groq.com/openai/v1/chat/completions",
+            headers={"Authorization": f"Bearer {GROQ_API_KEY}", "Content-Type": "application/json"},
+            json={"model": GROQ_MODEL, "messages": messages, "max_tokens": 4096}
         )
-        if response.is_error:
-            log.error("Gemini HTTP %s: %s", response.status_code, response.text[:1500])
-        response.raise_for_status()
-        data = response.json()
-    texts = []
-    for candidate in data.get("candidates", []):
-        for part in candidate.get("content", {}).get("parts", []):
-            if part.get("text"):
-                texts.append(part["text"])
-    answer = "\n".join(texts).strip()
-    if not answer:
-        raise RuntimeError("Gemini tidak mengembalikan teks jawaban.")
-    return answer
+        if fallback.is_error:
+            log.error("Groq fallback HTTP %s: %s", fallback.status_code, fallback.text[:1000])
+        fallback.raise_for_status()
+        answer = fallback.json().get("choices", [{}])[0].get("message", {}).get("content", "").strip()
+        if not answer:
+            raise RuntimeError("Groq fallback tidak mengembalikan jawaban.")
+        return answer
 
 async def get_attachment(message, context):
     if message.photo:
@@ -267,7 +302,7 @@ async def handle_message(u, c):
         await m.reply_text(str(e))
     except httpx.HTTPStatusError as e:
         detail = e.response.text[:700].replace("\n", " ")
-        await m.reply_text(f"Gemini menolak permintaan (HTTP {e.response.status_code}). Detail: {detail}")
+        await m.reply_text(f"Provider AI menolak permintaan (HTTP {e.response.status_code}). Detail: {detail}")
     except Exception:
         log.exception("Message handler failed")
         await m.reply_text("Gagal memproses pesan. Periksa log server Pterodactyl.")
@@ -291,7 +326,7 @@ def main():
         (filters.TEXT | filters.PHOTO | filters.Document.ALL) & ~filters.COMMAND,
         handle_message
     ))
-    log.info("DarkSoul AI online; model=%s", AI_MODEL)
+    log.info("DarkSoul AI online; Gemini=%s; Groq fallback=%s", AI_MODEL, bool(GROQ_API_KEY))
     app.run_polling(allowed_updates=Update.ALL_TYPES)
 
 if __name__ == "__main__":
