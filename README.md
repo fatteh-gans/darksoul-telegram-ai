@@ -1,31 +1,40 @@
 # DarkSoul Telegram AI
 
-Telegram AI bot with owner-only manual persona controls and SQLite conversation memory.
+Bot Telegram AI mandiri untuk Pterodactyl. Menggunakan Telegram Long Polling, Gemini API melalui endpoint OpenAI-compatible, dan SQLite untuk memori percakapan. Tidak mengubah webhook/API website DarkSoul.
 
-## Requirements
-- Python 3.10+
-- Telegram bot token from @BotFather
-- API key for an OpenAI-compatible chat-completions provider
+## Fitur
+- Chat AI dengan konteks percakapan per chat Telegram.
+- Memori tersimpan permanen di SQLite.
+- Persona DarkSoul dapat diubah owner lewat Telegram.
+- Perintah: `/start`, `/help`, `/status`, `/persona`, `/memory`, `/reset`.
+- Perintah owner: `/setname`, `/setstyle`, `/setprompt`, `/setrules`, `/resetpersona`, `/clearmemory`.
+
+## Environment Pterodactyl
+
+| Variable | Isi |
+|---|---|
+| `TELEGRAM_BOT_TOKEN` | Token bot dari @BotFather |
+| `OWNER_ID` | Telegram numeric user ID owner |
+| `AI_API_KEY` | Gemini API key |
+| `AI_BASE_URL` | `https://generativelanguage.googleapis.com/v1beta/openai` |
+| `AI_MODEL` | `gemini-2.5-flash` |
+| `MEMORY_TURNS` | Default 12 |
+| `MAX_MESSAGE_CHARS` | Default 12000 |
+
+Jangan pernah mengunggah token atau API key ke GitHub.
+
+## Menjalankan di Pterodactyl
+- Egg: Python 3.11+
+- Install command: `pip install -r requirements.txt`
+- Startup command: `python bot.py`
+- Pastikan server memiliki persistent disk agar database `data/darksoul.sqlite3` tidak hilang saat restart/reinstall.
 
 ## Setup
-1. Clone this repository.
-2. Create and activate a virtual environment: `python3 -m venv .venv && source .venv/bin/activate`
-3. Install dependencies: `pip install -r requirements.txt`
-4. Copy `.env.example` to `.env` and fill in all values.
-5. Run: `python bot.py`
+1. Buat bot lewat @BotFather dan salin token.
+2. Dapatkan numeric Telegram user ID untuk `OWNER_ID`.
+3. Buat Gemini API key di Google AI Studio.
+4. Isi semua Environment di Pterodactyl.
+5. Upload/clone repository, jalankan install command, lalu Start.
+6. Chat bot dan kirim `/start`.
 
-Set `OWNER_ID` to your numeric Telegram user ID. Until configured, administrative commands are denied. Never commit `.env`, tokens, API keys, or SSH private keys.
-
-## Owner commands
-- `/persona` show current persona
-- `/setname Name` change AI name
-- `/setstyle text` change response style
-- `/setprompt text` change main instruction
-- `/setrules text` change additional rules
-- `/resetpersona` restore default persona
-- `/memory` count stored messages in current chat
-- `/clearmemory` clear memory for current chat
-- `/status` show configuration status
-
-## VPS deployment
-The GitHub Actions workflow expects repository Actions secrets: `VPS_HOST`, `VPS_USER`, `VPS_SSH_KEY`, and `VPS_APP_DIR`. Create the app directory, virtual environment, `.env`, and systemd service on the VPS before enabling automated deployment. The workflow restarts the service after pushing to `main`.
+Gunakan hanya satu instance polling untuk satu token bot. Jika token masih terpasang pada webhook lama, pastikan webhook lama memang sudah tidak dipakai sebelum beralih ke polling.
